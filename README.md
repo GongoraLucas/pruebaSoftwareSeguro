@@ -110,6 +110,36 @@ Con Node 22 en su máquina también puede ejecutar `npm ci && npm test` para las
 
 > El gateway limita `/api/auth/*` a 30 solicitudes por minuto por IP, y la última prueba e2e provoca ese límite a propósito. Si repite las e2e enseguida, el login espera y reintenta solo: puede tardar hasta 1 minuto más.
 
+#### Pruebas con Postman
+
+Las mismas verificaciones también se pueden hacer por HTTP con la colección [`postman/SecureShop-Evaluacion.postman_collection.json`](postman/SecureShop-Evaluacion.postman_collection.json). Necesita los pasos 3 y 4 (entorno levantado y seeds cargados). Todas las solicitudes pasan por el gateway (`{{baseUrl}}` = `http://localhost:8080/api`) y las variables ya vienen definidas en la colección.
+
+**Desde la aplicación Postman:**
+
+1. *Import* → elija el archivo de la colección.
+2. Abra la colección → *Run* → ejecútela **en orden** (la carpeta 0 inicia sesión y guarda los tokens que usan las demás).
+
+**Desde la terminal** (con Node instalado, usando [newman](https://www.npmjs.com/package/newman), el ejecutor de colecciones de Postman):
+
+```bash
+npx newman run postman/SecureShop-Evaluacion.postman_collection.json
+```
+
+Resultado esperado: `requests 85 | failed 0` y `assertions 163 | failed 0`. La colección se puede ejecutar varias veces seguidas: cada ejecución crea sus propias órdenes.
+
+| Carpeta | Qué prueba |
+| --- | --- |
+| 0. Autenticación | Inicia sesión con cada usuario de demostración (incluido el usuario CLIENTE + OPERADOR) y guarda sus tokens |
+| 1. Órdenes: flujo funcional | Creación válida, listado y consulta de órdenes |
+| 2. Seguridad | Sin token, token falsificado o caducado, rol incorrecto, orden ajena (Zero Trust y mínimo privilegio) |
+| 3. Integridad | Rechazo de datos inválidos en el backend (cantidades, formatos, ítems vacíos o repetidos, precio o total enviados por el cliente, cuerpo demasiado grande) |
+| 4. Consistencia entre servicios | Productos inexistentes o inactivos, precio conservado y estado final sin cambios tras los rechazos |
+| 5. Usuarios y Productos | Operaciones de los otros dos microservicios |
+| 6. Auditoría y correlación | `X-Request-Id` válido se respeta y uno con inyección se reemplaza; las respuestas no revelan `X-Powered-By` |
+| 7. Separación de funciones [E5] | Un usuario con los roles CLIENTE y OPERADOR no puede aprobar ni rechazar su propia orden (`403`); otro operador sí (`200`); una orden ya revisada da `409` |
+
+> La aplicación directa de restricciones de la base (CHECK, UNIQUE, FK, triggers) y la reversión de transacciones no se pueden probar por HTTP, porque las bases no publican puertos. Eso lo cubren las pruebas e2e de arriba (`test/database.e2e-spec.ts`). Si ejecuta Postman justo después de las e2e, el login puede responder `429` durante 1 minuto por el límite de `/api/auth/*`: espere y vuelva a ejecutar.
+
 ### Paso 6: Consultar los endpoints de Órdenes
 
 Consulte la [sección 6](#6-ejemplos-de-solicitudes-y-respuestas). Antes, defina estas variables:
