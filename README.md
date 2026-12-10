@@ -15,8 +15,8 @@ Este repositorio contiene el microservicio de **Órdenes** de SecureShop, junto 
 
 | Integrante | Aportes |
 | --- | --- |
-| **_(Nombre Apellido 1)_** | _(describa: p. ej. modelado STRIDE y matriz CWE, microservicio de Órdenes, pruebas e2e)_ |
-| **_(Nombre Apellido 2)_** | _(describa: p. ej. Usuarios y Productos, esquemas y seeds de las bases, Docker Compose, CI)_ |
+| Lucas Góngora  |  Usuarios y Productos, esquemas y seeds de las bases, Docker Compose, CI_ |
+| Jose Leiton | Modelado de amenazas STRIDE y alcance |
 
 ---
 
