@@ -34,35 +34,8 @@ El puerto **8080** debe estar libre. Puede cambiarlo con `GATEWAY_PORT` en `.env
 
 ---
 
-## 3. Arquitectura
 
-| Servicio | Puerto interno | Base de datos | Redes | Expuesto |
-| --- | --- | --- | --- | --- |
-| `gateway` (nginx) | 8080 | — | `edge`, `backend` | **Sí** (`localhost:8080`) |
-| `users` (MS Usuarios) | 3001 | `users-db` → `users_db` | `backend`, `users-net` | No |
-| `products` (MS Productos) | 3002 | `products-db` → `products_db` | `backend`, `products-net` | No |
-| `orders` (MS Órdenes) | 3003 | `orders-db` → `orders_db` | `backend`, `orders-net` | No |
-| `users-db`, `products-db`, `orders-db` | 5432 | PostgreSQL 16 | solo la red de su servicio | No |
-
-- Cada microservicio tiene **su propia base** y una **cuenta de aplicación con mínimo privilegio** (`users_app`, `products_app`, `orders_app`). El esquema lo crea la cuenta administradora `postgres` al inicializar el volumen.
-- Para crear una orden, el MS Órdenes llama a `GET /internal/users/:id` y `GET /internal/products/:id` con un token de servicio. El gateway **no** publica las rutas `/internal`.
-- Estructura del repositorio:
-
-```
-apps/users      apps/products      apps/orders      # código de los microservicios
-libs/common                                         # guards, registro con correlación, cliente HTTP interno
-db/<servicio>/init/                                 # creación de la cuenta de la aplicación y del esquema (automático)
-db/<servicio>/seed/seed.sql                         # datos de prueba de cada microservicio
-gateway/nginx.conf      compose.yaml      Dockerfile      .env.example
-scripts/seed.sh                                     # ejecuta los seeds en orden
-test/                                               # pruebas e2e (HTTP + base de datos)
-docs/                                               # STRIDE.md, EVIDENCIAS.md y evidencias/
-.github/workflows/ci.yml                            # pruebas automáticas antes de integrar (Shift Left)
-```
-
----
-
-## 4. Paso a paso desde una base vacía
+## 3. Paso a paso desde una base vacía
 
 ### Paso 1: Clonar el repositorio
 
