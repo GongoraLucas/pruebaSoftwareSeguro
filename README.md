@@ -7,7 +7,7 @@ Este repositorio contiene el microservicio de **Órdenes** de SecureShop, junto 
 | Documento | Contenido |
 | --- | --- |
 | [`docs/STRIDE.md`](docs/STRIDE.md) | Alcance, actores, activos, puntos de entrada, dependencias, límites de confianza, **matriz STRIDE (21 amenazas)** y principios. |
-| [`docs/EVIDENCIAS.md`](docs/EVIDENCIAS.md) | Resultados de las pruebas y salidas reales del entorno. |
+
 
 ---
 
@@ -305,7 +305,7 @@ Están detallados en [`docs/STRIDE.md` §8](docs/STRIDE.md#8-principios-de-segur
 
 - **Zero Trust:** cada servicio verifica el JWT; Órdenes comprueba el estado actual del usuario, la propiedad de cada orden y la forma de las respuestas de sus dependencias.
 - **Mínimo privilegio:** roles mínimos; una cuenta de base de datos por servicio con solo `SELECT` e `INSERT` en Órdenes; una red por base; contenedores sin root.
-- **Shift Left:** pruebas de seguridad e integridad en el repositorio. El workflow `.github/workflows/ci.yml` las ejecuta en cada *push* y *pull request*. Active en GitHub la protección de la rama principal exigiendo los checks `unit` y `e2e`.
+- **Shift Left:** pruebas de seguridad e integridad escritas junto con el código y versionadas en el repositorio. Se ejecutan **antes de integrar cada cambio** con los comandos del [paso 5](#paso-5-ejecutar-las-pruebas) (unitarias y e2e en Docker) y con la colección de Postman (`postman/`).
 - **Defensa en profundidad:** cada regla se aplica en la aplicación **y** en la base de datos o la red. La auditoría lleva identificador de correlación y no guarda contraseñas, tokens ni secretos.
 
 ## 11. Comandos útiles
