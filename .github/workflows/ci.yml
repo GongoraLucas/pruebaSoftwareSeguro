@@ -1,0 +1,36 @@
+# Shift Left: las pruebas de seguridad e integridad se ejecutan en cada push y en cada pull request,
+# ANTES de integrar cambios. Configure en GitHub la regla de protección de la rama principal
+# ("Require status checks to pass") con los jobs "unit" y "e2e".
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx tsc --noEmit -p tsconfig.json
+      - run: npm run build
+      - run: npm test
+
+  e2e:
+    needs: unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configuración de demostración
+        run: cp .env.example .env
+      - name: Levantar entorno desde bases vacías
+        run: docker compose up -d --build --wait
+      - name: Seeds (Usuarios -> Productos -> Órdenes)
+        run: ./scripts/seed.sh
+      - name: Pruebas e2e (funcionales, seguridad, restricciones, reversión)
+        run: docker compose --profile test run --rm tests
+      - name: Registros si algo falla
+        if: failure()
+        run: docker compose logs
