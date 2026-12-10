@@ -15,8 +15,8 @@ Este repositorio contiene el microservicio de **Órdenes** de SecureShop, junto 
 
 | Integrante | Aportes |
 | --- | --- |
-| Lucas Góngora  |  Usuarios y Productos, esquemas y seeds de las bases, Docker Compose, Adicion de amenazas al STRIDE |
-| Jose Leiton | Modelado de amenazas STRIDE y alcance |
+| Lucas Góngora  |  Usuarios y Productos, esquemas y seeds de las bases, Docker Compose, CI_ |
+| Jose Leiton | Modelado de amenazas STRIDE y alcance Ordenes (Dockerfile, compose.yaml) | 
 
 ---
 
