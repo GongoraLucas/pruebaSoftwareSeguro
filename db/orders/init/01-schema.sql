@@ -55,12 +55,42 @@ CREATE CONSTRAINT TRIGGER trg_orders_integrity AFTER INSERT ON orders
 CREATE CONSTRAINT TRIGGER trg_order_items_integrity AFTER INSERT ON order_items
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_order_integrity();
 
+-- [E5] Aprobación / rechazo de órdenes con SEPARACIÓN DE FUNCIONES.
+-- Una revisión por orden, de solo inserción: el estado no se "edita" (orders_app sigue sin UPDATE):
+--   sin fila en order_reviews = PENDIENTE; con fila = APROBADA o RECHAZADA (definitiva).
+-- PRIMARY KEY (order_id) impide revisar dos veces la misma orden, también con solicitudes simultáneas.
+CREATE TABLE order_reviews (
+  order_id    uuid        PRIMARY KEY REFERENCES orders(id) ON DELETE RESTRICT,
+  decision    varchar(10) NOT NULL CHECK (decision IN ('APROBADA','RECHAZADA')),
+  reviewed_by uuid        NOT NULL,
+  reviewed_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Última barrera en la BD: quien revisa NUNCA es el cliente dueño de la orden, aunque tenga los roles
+-- CLIENTE y OPERADOR a la vez y aunque la aplicación tuviera un error. (Un CHECK no puede consultar
+-- otra tabla, por eso es un trigger; pertenece a postgres y orders_app no lo puede desactivar.)
+CREATE FUNCTION check_review_separation_of_duties() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_customer uuid;
+BEGIN
+  SELECT customer_id INTO v_customer FROM orders WHERE id = NEW.order_id;
+  IF v_customer = NEW.reviewed_by THEN
+    RAISE EXCEPTION 'separación de funciones: el usuario % no puede revisar su propia orden %', NEW.reviewed_by, NEW.order_id
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER trg_order_reviews_sod BEFORE INSERT ON order_reviews
+  FOR EACH ROW EXECUTE FUNCTION check_review_separation_of_duties();
+
 -- Auditoría de solo inserción.
 CREATE TABLE audit_logs (
   id             uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
   correlation_id varchar(64) NOT NULL CHECK (correlation_id ~ '^[A-Za-z0-9-]{8,64}$'),
   actor_id       uuid,
-  action         varchar(30) NOT NULL CHECK (action IN ('ORDER_CREATED','ORDER_REJECTED','ORDER_ACCESS_DENIED')),
+  action         varchar(30) NOT NULL CHECK (action IN ('ORDER_CREATED','ORDER_REJECTED','ORDER_ACCESS_DENIED',
+                                                   'REVIEW_APPROVED','REVIEW_REJECTED','REVIEW_SOD_DENIED')),
   order_id       uuid,
   details        jsonb       NOT NULL DEFAULT '{}',
   ip             varchar(64),
@@ -68,5 +98,5 @@ CREATE TABLE audit_logs (
 );
 
 -- Mínimo privilegio: la aplicación solo crea y consulta. Sin UPDATE, DELETE, TRUNCATE ni DDL:
--- las órdenes y la auditoría no se pueden alterar ni borrar desde el servicio.
-GRANT SELECT, INSERT ON orders, order_items, audit_logs TO orders_app;
+-- las órdenes, sus revisiones y la auditoría no se pueden alterar ni borrar desde el servicio.
+GRANT SELECT, INSERT ON orders, order_items, order_reviews, audit_logs TO orders_app;

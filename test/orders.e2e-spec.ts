@@ -206,7 +206,75 @@ describe('3. Rechazo por datos inválidos (la BD no cambia)', () => {
   });
 });
 
-describe('4. Correlación y DoS', () => {
+describe('4. [E5] Separación de funciones: usuario con los roles CLIENTE y OPERADOR', () => {
+  let dual: string;
+  let dualOrder: string, luisOrder: string;
+  const items = [{ productId: P.teclado.id, quantity: 1 }];
+  const reviewsOf = async (orderId: string) => (await db.query('SELECT decision, reviewed_by FROM order_reviews WHERE order_id = $1', [orderId])).rows;
+
+  beforeAll(async () => {
+    dual = await login(U.dual.email, U.dual.password);
+    const a = await api('POST', '/orders', { token: dual, body: { items } }); // como CLIENTE compra para sí mismo
+    const b = await api('POST', '/orders', { token: luis, body: { items } });
+    expect([a.status, b.status]).toEqual([201, 201]);
+    dualOrder = a.body.id;
+    luisOrder = b.body.id;
+    expect(a.body.status).toBe('PENDIENTE');
+  });
+
+  it('[E5] NO puede aprobar su propia orden -> 403, no se crea la revisión y el intento se audita', async () => {
+    const cid = `e2e-${randomUUID()}`;
+    const r = await expectRejected(() => api('PATCH', `/orders/${dualOrder}/approve`, { token: dual, headers: { 'x-request-id': cid } }), 403);
+    expect(r.body.message).toMatch(/Separación de funciones/);
+    expect(await reviewsOf(dualOrder)).toEqual([]);
+    const audit = await db.query('SELECT actor_id, order_id FROM audit_logs WHERE correlation_id = $1 AND action = $2', [cid, 'REVIEW_SOD_DENIED']);
+    expect(audit.rows).toEqual([{ actor_id: U.dual.id, order_id: dualOrder }]);
+  });
+
+  it('[E5] tampoco puede rechazar su propia orden -> 403', async () => {
+    await expectRejected(() => api('PATCH', `/orders/${dualOrder}/reject`, { token: dual }), 403);
+    expect(await reviewsOf(dualOrder)).toEqual([]);
+  });
+
+  it('[E5] otro OPERADOR sí puede aprobarla -> 200 APROBADA y queda registrado quién la aprobó', async () => {
+    const r = await api('PATCH', `/orders/${dualOrder}/approve`, { token: operador });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ id: dualOrder, status: 'APROBADA', reviewedBy: U.operador.id });
+    expect(await reviewsOf(dualOrder)).toEqual([{ decision: 'APROBADA', reviewed_by: U.operador.id }]);
+  });
+
+  it('[E5] una orden ya revisada no se puede volver a revisar -> 409', async () => {
+    const r = await expectRejected(() => api('PATCH', `/orders/${dualOrder}/reject`, { token: operador }), 409);
+    expect(r.body.message).toBe('La orden ya fue revisada');
+    expect(await reviewsOf(dualOrder)).toEqual([{ decision: 'APROBADA', reviewed_by: U.operador.id }]);
+  });
+
+  it('[E5] el usuario dual sí puede rechazar la orden de OTRO cliente -> 200 RECHAZADA', async () => {
+    const r = await api('PATCH', `/orders/${luisOrder}/reject`, { token: dual });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ status: 'RECHAZADA', reviewedBy: U.dual.id });
+  });
+
+  it('[E1][E5] CLIENTE y ADMIN no pueden aprobar órdenes -> 403', async () => {
+    const pending = await api('POST', '/orders', { token: ana, body: { items } });
+    expect(pending.status).toBe(201);
+    await expectRejected(() => api('PATCH', `/orders/${pending.body.id}/approve`, { token: ana }), 403);
+    await expectRejected(() => api('PATCH', `/orders/${pending.body.id}/approve`, { token: admin }), 403);
+    expect(await reviewsOf(pending.body.id)).toEqual([]);
+  });
+
+  it('[E3][E5] un token que dice OPERADOR no sirve para aprobar si el usuario hoy solo es CLIENTE -> 403', async () => {
+    const elevated = signToken({ sub: U.ana.id, email: U.ana.email, roles: ['CLIENTE', 'OPERADOR'] });
+    await expectRejected(() => api('PATCH', `/orders/${O.luis1}/approve`, { token: elevated }), 403);
+  });
+
+  it('[E5] aprobar una orden inexistente -> 404; id no UUID -> 400', async () => {
+    await expectRejected(() => api('PATCH', `/orders/${randomUUID()}/approve`, { token: operador }), 404);
+    await expectRejected(() => api('PATCH', '/orders/no-es-uuid/approve', { token: operador }), 400);
+  });
+});
+
+describe('5. Correlación y DoS', () => {
   it('[R3] un X-Request-Id con formato inválido se reemplaza por uno generado', async () => {
     const r = await api('GET', '/products?limit=1', { headers: { 'x-request-id': 'x'.repeat(200) } });
     const id = r.headers.get('x-request-id');

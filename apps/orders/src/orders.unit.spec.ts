@@ -1,7 +1,8 @@
-import { BadGatewayException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadGatewayException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { JwtPayload, Role } from '@app/common';
 import { ActiveUserGuard } from './active-user.guard';
 import { ProductsClient, RemoteProduct, UsersClient } from './clients';
+import { OrderStatus } from './entities';
 import { OrdersService } from './orders.service';
 import { priceOrder } from './pricing';
 
@@ -120,5 +121,64 @@ describe('[E3] ActiveUserGuard (estado actual del usuario en cada solicitud)', (
     const users: any = { getUser: async () => ({ id: cliente.sub, active: true, roles: [Role.OPERADOR] }) };
     await new ActiveUserGuard(reflector, users).canActivate(ctxFor(req));
     expect(req.user.roles).toEqual([Role.OPERADOR]);
+  });
+});
+
+describe('[E5] separación de funciones al aprobar o rechazar órdenes', () => {
+  const dual: JwtPayload = { sub: 'd0000000-0000-4000-8000-0000000000aa', email: 'dual@x.test', roles: [Role.CLIENTE, Role.OPERADOR] };
+  const operador: JwtPayload = { sub: 'o0000000-0000-4000-8000-0000000000bb', email: 'op@x.test', roles: [Role.OPERADOR] };
+  const pending = (customerId: string) => ({ id: 'o1', customerId, total: '45.50', items: [], review: null });
+  let insert: jest.Mock, txInsert: jest.Mock, ds: any;
+  const setup = (order: any) => {
+    insert = jest.fn();
+    txInsert = jest.fn();
+    ds = {
+      getRepository: () => ({ findOne: async () => order, findOneOrFail: async () => ({ ...order, review: { decision: 'APROBADA', reviewedBy: operador.sub, reviewedAt: new Date() } }), insert }),
+      transaction: jest.fn(async (fn: any) => fn({ getRepository: () => ({ insert: txInsert }) })),
+    };
+    return new OrdersService(ds, {} as any);
+  };
+
+  it('un usuario CLIENTE+OPERADOR no puede aprobar su propia orden: 403, no se abre transacción y se audita', async () => {
+    const service = setup(pending(dual.sub));
+    await expect(service.review('o1', OrderStatus.APROBADA, dual, ctx)).rejects.toThrow(/Separación de funciones/);
+    expect(ds.transaction).not.toHaveBeenCalled();
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action: 'REVIEW_SOD_DENIED', actorId: dual.sub, orderId: 'o1' }));
+  });
+
+  it('tampoco puede rechazar su propia orden', async () => {
+    const service = setup(pending(dual.sub));
+    await expect(service.review('o1', OrderStatus.RECHAZADA, dual, ctx)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('el mismo usuario dual sí puede aprobar la orden de OTRO cliente', async () => {
+    const service = setup(pending(cliente.sub));
+    await service.review('o1', OrderStatus.APROBADA, dual, ctx);
+    expect(txInsert).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'o1', decision: 'APROBADA', reviewedBy: dual.sub }));
+  });
+
+  it('un OPERADOR aprueba la orden de un cliente: revisión y auditoría en la misma transacción', async () => {
+    const service = setup(pending(cliente.sub));
+    const res = await service.review('o1', OrderStatus.APROBADA, operador, ctx);
+    expect(res.status).toBe('APROBADA');
+    expect(txInsert).toHaveBeenCalledWith(expect.objectContaining({ action: 'REVIEW_APPROVED', actorId: operador.sub, orderId: 'o1' }));
+  });
+
+  it('una orden ya revisada no se vuelve a revisar -> 409', async () => {
+    const service = setup({ ...pending(cliente.sub), review: { decision: 'RECHAZADA' } });
+    await expect(service.review('o1', OrderStatus.APROBADA, operador, ctx)).rejects.toThrow(ConflictException);
+    expect(ds.transaction).not.toHaveBeenCalled();
+  });
+
+  it('si la BD rechaza la revisión por separación de funciones (23514) responde 403', async () => {
+    const service = setup(pending(cliente.sub));
+    ds.transaction.mockRejectedValueOnce(Object.assign(new Error('separación de funciones'), { code: '23514' }));
+    await expect(service.review('o1', OrderStatus.APROBADA, operador, ctx)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('dos revisiones simultáneas: la segunda choca con la PRIMARY KEY (23505) -> 409', async () => {
+    const service = setup(pending(cliente.sub));
+    ds.transaction.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    await expect(service.review('o1', OrderStatus.APROBADA, operador, ctx)).rejects.toThrow(ConflictException);
   });
 });

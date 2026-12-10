@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "SecureShop - Evaluación Conjunta (MS Órdenes)",
-    "description": "Pruebas manuales/automatizables de lo que pide `Documentacion/EVALUACIÓN CONJUNTA.pdf`.\n\n**Antes:** `cp .env.example .env && docker compose up -d --build --wait && ./scripts/seed.sh`.\n\n**Uso:** importar, luego *Run collection* en orden (la carpeta 0 guarda los tokens). Todo pasa por el gateway `{{baseUrl}}` = http://localhost:8080/api.\n\n**Cobertura del PDF (sección 3):** creación válida (1), rechazo por falta de autorización (2), rechazo por datos inválidos (3), consistencia con Usuarios/Productos y precio conservado (4), estado final sin cambios tras rechazos (4, último request).\n\n**Lo que NO se puede probar por HTTP** (las bases no publican puertos, por diseño): aplicación directa de restricciones de BD (CHECK/UNIQUE/FK/trigger) y reversión de transacción ante fallo. Eso lo cubren las pruebas automatizadas `test/database.e2e-spec.ts`: `docker compose --profile test run --rm tests`. Para ver la auditoría: `docker compose exec orders-db psql -U postgres -d orders_db -c \"SELECT action, correlation_id, order_id FROM audit_logs ORDER BY created_at DESC LIMIT 10\"`.\n\nCredenciales y secretos incluidos son **solo de demostración** (`.env.example`, `db/users/seed/seed.sql`).",
+    "description": "Pruebas manuales/automatizables de lo que pide `Documentacion/EVALUACIÓN CONJUNTA.pdf`.\n\n**Antes:** `cp .env.example .env && docker compose up -d --build --wait && ./scripts/seed.sh`.\n\n**Uso:** importar, luego *Run collection* en orden (la carpeta 0 guarda los tokens). Todo pasa por el gateway `{{baseUrl}}` = http://localhost:8080/api.\n\n**Cobertura del PDF (sección 3):** creación válida (1), rechazo por falta de autorización (2), rechazo por datos inválidos (3), consistencia con Usuarios/Productos y precio conservado (4), estado final sin cambios tras rechazos (4, último request). **Separación de funciones [E5]** (7): un usuario con los roles CLIENTE y OPERADOR no puede aprobar ni rechazar su propia orden.\n\n**Lo que NO se puede probar por HTTP** (las bases no publican puertos, por diseño): aplicación directa de restricciones de BD (CHECK/UNIQUE/FK/trigger) y reversión de transacción ante fallo. Eso lo cubren las pruebas automatizadas `test/database.e2e-spec.ts`: `docker compose --profile test run --rm tests`. Para ver la auditoría: `docker compose exec orders-db psql -U postgres -d orders_db -c \"SELECT action, correlation_id, order_id FROM audit_logs ORDER BY created_at DESC LIMIT 10\"`.\n\nCredenciales y secretos incluidos son **solo de demostración** (`.env.example`, `db/users/seed/seed.sql`).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -47,6 +47,18 @@
     },
     {
       "key": "anaOrderCount",
+      "value": ""
+    },
+    {
+      "key": "tokenDual",
+      "value": ""
+    },
+    {
+      "key": "dualOrderId",
+      "value": ""
+    },
+    {
+      "key": "luisOrderId",
       "value": ""
     }
   ],
@@ -272,6 +284,43 @@
                   "pm.test('devuelve accessToken Bearer', () => { pm.expect(b.accessToken).to.be.a('string'); pm.expect(b.tokenType).to.eql('Bearer'); });",
                   "pm.test('rol CLIENTE', () => pm.expect(b.roles).to.include('CLIENTE'));",
                   "pm.collectionVariables.set('tokenLuis', b.accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login CLIENTE+OPERADOR (dual)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "description": "Usuario de demostración con DOS roles: CLIENTE y OPERADOR (`dual@secureshop.test`). Se usa en la carpeta 7 para probar la separación de funciones [E5]. Guarda el JWT en `tokenDual`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"dual@secureshop.test\",\n  \"password\": \"Cliente#2026Demo\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('roles CLIENTE y OPERADOR', () => { pm.expect(b.roles).to.include('CLIENTE'); pm.expect(b.roles).to.include('OPERADOR'); });",
+                  "pm.collectionVariables.set('tokenDual', b.accessToken);"
                 ]
               }
             }
@@ -2545,6 +2594,364 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('sin X-Powered-By', () => pm.expect(pm.response.headers.has('X-Powered-By')).to.be.false);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. Separación de funciones [E5] (aprobar / rechazar órdenes)",
+      "description": "**Amenaza E5 (Elevación de privilegios, CWE-284):** un usuario que tiene a la vez los roles CLIENTE y OPERADOR compra y se aprueba su propia orden. Control: quien revisa nunca es el cliente dueño (403 + auditoría `REVIEW_SOD_DENIED`), solo el rol OPERADOR **actual** según el MS Usuarios puede revisar, una sola revisión por orden (409) y un trigger en `orders_db` que rechaza `reviewed_by = customer_id`. Requiere la carpeta 0 (token `tokenDual`). Ejecutar en orden.",
+      "item": [
+        {
+          "name": "Dual crea una orden propia (como CLIENTE) → 201 PENDIENTE",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenDual}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "description": "El usuario dual compra para sí mismo. La orden nace PENDIENTE.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"b0000000-0000-4000-8000-000000000003\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const o = pm.response.json();",
+                  "pm.collectionVariables.set('dualOrderId', o.id);",
+                  "pm.test('customerId = dual', () => pm.expect(o.customerId).to.eql('a0000000-0000-4000-8000-000000000006'));",
+                  "pm.test('status PENDIENTE', () => pm.expect(o.status).to.eql('PENDIENTE'));",
+                  "pm.test('sin revisor', () => pm.expect(o.reviewedBy).to.eql(null));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] Dual aprueba SU PROPIA orden → 403 separación de funciones",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenDual}}"
+              },
+              {
+                "key": "X-Request-Id",
+                "value": "postman-sod-{{$timestamp}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/approve",
+            "description": "Aunque tiene el rol OPERADOR, no puede aprobar una orden de la que es el cliente. El intento queda auditado como `REVIEW_SOD_DENIED`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('mensaje contiene: Separación de funciones', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('Separación de funciones'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] Dual rechaza SU PROPIA orden → 403",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenDual}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/reject",
+            "description": "Tampoco puede rechazarla: la separación de funciones aplica a cualquier revisión."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('mensaje contiene: Separación de funciones', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('Separación de funciones'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] La orden del dual sigue PENDIENTE (vista del OPERADOR)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenOperador}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}",
+            "description": "Los intentos rechazados no cambiaron nada."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('status PENDIENTE', () => pm.expect(pm.response.json().status).to.eql('PENDIENTE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E1] CLIENTE (Ana) intenta aprobar → 403",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenAna}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/approve",
+            "description": "Solo el rol OPERADOR revisa órdenes."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('mensaje contiene: No tiene permisos', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('No tiene permisos'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E1] ADMIN intenta aprobar → 403",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenAdmin}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/approve",
+            "description": "ADMIN no tiene acceso a órdenes (mínimo privilegio)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "pm.test('mensaje contiene: No tiene permisos', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('No tiene permisos'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] Otro OPERADOR aprueba la orden del dual → 200 APROBADA",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenOperador}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/approve",
+            "description": "Un operador distinto del cliente sí puede aprobarla. Queda registrado quién y cuándo (`order_reviews` + auditoría `REVIEW_APPROVED`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const o = pm.response.json();",
+                  "pm.test('status APROBADA', () => pm.expect(o.status).to.eql('APROBADA'));",
+                  "pm.test('reviewedBy = operador', () => pm.expect(o.reviewedBy).to.eql('a0000000-0000-4000-8000-000000000002'));",
+                  "pm.test('reviewedAt presente', () => pm.expect(o.reviewedAt).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] Revisar de nuevo una orden ya aprobada → 409",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenOperador}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{dualOrderId}}/reject",
+            "description": "La revisión es definitiva: una sola por orden (PRIMARY KEY de `order_reviews`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('mensaje contiene: ya fue revisada', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('ya fue revisada'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Luis crea una orden → 201 PENDIENTE",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenLuis}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "description": "Orden de otro cliente para que la revise el usuario dual.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"b0000000-0000-4000-8000-000000000003\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const o = pm.response.json();",
+                  "pm.collectionVariables.set('luisOrderId', o.id);",
+                  "pm.test('status PENDIENTE', () => pm.expect(o.status).to.eql('PENDIENTE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "[E5] Dual rechaza la orden de OTRO cliente (Luis) → 200 RECHAZADA",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenDual}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{luisOrderId}}/reject",
+            "description": "Como OPERADOR sí puede revisar órdenes de otros clientes: la restricción es solo sobre las propias."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const o = pm.response.json();",
+                  "pm.test('status RECHAZADA', () => pm.expect(o.status).to.eql('RECHAZADA'));",
+                  "pm.test('reviewedBy = dual', () => pm.expect(o.reviewedBy).to.eql('a0000000-0000-4000-8000-000000000006'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Aprobar orden inexistente → 404",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenOperador}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/c0000000-0000-4000-8000-0000000000ff/approve",
+            "description": "Misma respuesta que en la consulta."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('mensaje contiene: Orden no encontrada', () => { const m = pm.response.json().message; pm.expect(Array.isArray(m) ? m.join(' | ') : String(m)).to.include('Orden no encontrada'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Aprobar con id no UUID → 400",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{tokenOperador}}"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/1%20OR%201=1/approve",
+            "description": "ParseUUIDPipe rechaza el parámetro antes de llegar a la base."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));"
                 ]
               }
             }

@@ -5,11 +5,11 @@
 import { randomUUID } from 'crypto';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
-import { AuditLog, Order, OrderItem } from '../apps/orders/src/entities';
+import { AuditLog, Order, OrderItem, OrderReview } from '../apps/orders/src/entities';
 import { persistOrder } from '../apps/orders/src/order-persistence';
 import { dbState, ordersDb, SEED } from './helpers';
 
-const { users: U, products: P } = SEED;
+const { users: U, products: P, orders: O } = SEED;
 let db: Client;
 beforeAll(async () => { db = await ordersDb(); });
 afterAll(async () => db?.end());
@@ -32,7 +32,7 @@ const insertItem = (orderId: string, productId: string, qty: number, unit: strin
   `INSERT INTO order_items (order_id, product_id, product_sku, product_name, quantity, unit_price, subtotal)
    VALUES ($1, $2, 'LAP-001', 'Laptop 14 pulgadas', $3, $4, $5)`, [orderId, productId, qty, unit, subtotal]];
 
-describe('5. Restricciones aplicadas directamente en la base de datos (la BD no cambia)', () => {
+describe('6. Restricciones aplicadas directamente en la base de datos (la BD no cambia)', () => {
   let before: Awaited<ReturnType<typeof dbState>>;
   beforeEach(async () => { before = await dbState(db); });
   afterEach(async () => { expect(await dbState(db)).toEqual(before); });
@@ -76,13 +76,28 @@ describe('5. Restricciones aplicadas directamente en la base de datos (la BD no 
     const id = randomUUID();
     expect(await runTx([insertOrder(id, '0.01'), insertItem(id, P.laptop.id, 1, '899.99', '899.99')])).toBe('23514');
   });
+
+  const insertReview = (orderId: string, reviewer: string, decision = 'APROBADA'): [string, unknown[]] =>
+    ['INSERT INTO order_reviews (order_id, decision, reviewed_by) VALUES ($1, $2, $3)', [orderId, decision, reviewer]];
+
+  it('[E5] trigger de separación de funciones: el cliente dueño no puede revisar su propia orden -> 23514', async () => {
+    expect(await runTx([insertReview(O.luis1, U.luis.id)])).toBe('23514');
+  });
+
+  it('[E5] PRIMARY KEY: una orden no se puede revisar dos veces -> 23505', async () => {
+    expect(await runTx([insertReview(O.luis1, U.operador.id), insertReview(O.luis1, U.dual.id, 'RECHAZADA')])).toBe('23505');
+  });
+
+  it('[E5] CHECK: decisión fuera de la lista (APROBADA, RECHAZADA) -> 23514', async () => {
+    expect(await runTx([insertReview(O.luis1, U.operador.id, 'PENDIENTE')])).toBe('23514');
+  });
 });
 
-describe('6. Reversión de la transacción ante un fallo', () => {
+describe('7. Reversión de la transacción ante un fallo', () => {
   it('[T3] si falla el segundo ítem, persistOrder (código real del MS Órdenes) revierte orden, ítems y auditoría', async () => {
     const ds = new DataSource({
       type: 'postgres', host: process.env.ORDERS_DB_HOST ?? 'orders-db', port: 5432, database: 'orders_db',
-      username: 'orders_app', password: process.env.ORDERS_DB_APP_PASSWORD, entities: [Order, OrderItem, AuditLog],
+      username: 'orders_app', password: process.env.ORDERS_DB_APP_PASSWORD, entities: [Order, OrderItem, OrderReview, AuditLog],
     });
     await ds.initialize();
     const before = await dbState(db);
@@ -102,7 +117,7 @@ describe('6. Reversión de la transacción ante un fallo', () => {
   it('[T3] control: la misma operación sin fallo sí confirma orden, ítems y auditoría', async () => {
     const ds = new DataSource({
       type: 'postgres', host: process.env.ORDERS_DB_HOST ?? 'orders-db', port: 5432, database: 'orders_db',
-      username: 'orders_app', password: process.env.ORDERS_DB_APP_PASSWORD, entities: [Order, OrderItem, AuditLog],
+      username: 'orders_app', password: process.env.ORDERS_DB_APP_PASSWORD, entities: [Order, OrderItem, OrderReview, AuditLog],
     });
     await ds.initialize();
     const before = await dbState(db);
@@ -112,11 +127,11 @@ describe('6. Reversión de la transacción ante un fallo', () => {
     } finally {
       await ds.destroy();
     }
-    expect(await dbState(db)).toEqual({ orders: before.orders + 1, items: before.items + 1, audit: before.audit + 1 });
+    expect(await dbState(db)).toEqual({ ...before, orders: before.orders + 1, items: before.items + 1, audit: before.audit + 1 });
   });
 });
 
-describe('7. Mínimo privilegio de la cuenta orders_app', () => {
+describe('8. Mínimo privilegio de la cuenta orders_app', () => {
   it.each([
     ['[R2] borrar la auditoría', 'DELETE FROM audit_logs'],
     ['[R2] modificar la auditoría', "UPDATE audit_logs SET action = 'ORDER_CREATED'"],
@@ -126,6 +141,9 @@ describe('7. Mínimo privilegio de la cuenta orders_app', () => {
     ['[E4] eliminar una tabla', 'DROP TABLE audit_logs'],
     ['[E4] crear tablas', 'CREATE TABLE x (id int)'],
     ['[E4] desactivar triggers de integridad', 'ALTER TABLE orders DISABLE TRIGGER ALL'],
+    ['[E5] cambiar la decisión de una revisión', "UPDATE order_reviews SET decision = 'APROBADA'"],
+    ['[E5] borrar revisiones', 'DELETE FROM order_reviews'],
+    ['[E5] desactivar el trigger de separación de funciones', 'ALTER TABLE order_reviews DISABLE TRIGGER trg_order_reviews_sod'],
   ])('%s -> permiso denegado', async (_name, sql) => {
     const before = await dbState(db);
     const code = await runTx([[sql]]);

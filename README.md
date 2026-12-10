@@ -6,7 +6,7 @@ Este repositorio contiene el microservicio de **Órdenes** de SecureShop, junto 
 
 | Documento | Contenido |
 | --- | --- |
-| [`docs/STRIDE.md`](docs/STRIDE.md) | Alcance, actores, activos, puntos de entrada, dependencias, límites de confianza, **matriz STRIDE (20 amenazas)** y principios. |
+| [`docs/STRIDE.md`](docs/STRIDE.md) | Alcance, actores, activos, puntos de entrada, dependencias, límites de confianza, **matriz STRIDE (21 amenazas)** y principios. |
 | [`docs/EVIDENCIAS.md`](docs/EVIDENCIAS.md) | Resultados de las pruebas y salidas reales del entorno. |
 
 ---
@@ -89,7 +89,7 @@ docker compose exec -T products-db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_
 docker compose exec -T orders-db   sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /seed/seed.sql'
 ```
 
-Los seeds son **idempotentes**: se pueden ejecutar varias veces sin duplicar datos. Al terminar, cada uno muestra una tabla con lo que cargó. Resultado esperado: 5 usuarios, 5 productos y 3 órdenes. La salida completa está en [`docs/evidencias/01-entorno-y-seeds.txt`](docs/evidencias/01-entorno-y-seeds.txt).
+Los seeds son **idempotentes**: se pueden ejecutar varias veces sin duplicar datos. Al terminar, cada uno muestra una tabla con lo que cargó. Resultado esperado: 6 usuarios, 5 productos y 3 órdenes. La salida completa está en [`docs/evidencias/01-entorno-y-seeds.txt`](docs/evidencias/01-entorno-y-seeds.txt).
 
 ### Paso 5: Ejecutar las pruebas
 
@@ -103,8 +103,8 @@ docker compose --profile test run --rm tests
 
 | Suite | Resultado esperado | Qué cubre |
 | --- | --- | --- |
-| Unitarias | `Tests: 19 passed, 19 total` | Cálculo decimal, validación de respuestas de las dependencias, tiempo límite, IDOR, roles, bloqueo por fuerza bruta, redacción de secretos. |
-| e2e | `Tests: 54 passed, 54 total` | Creación válida, rechazos por autorización y por datos inválidos, restricciones aplicadas en la base, reversión de transacción, mínimo privilegio, límites de recursos. |
+| Unitarias | `Tests: 26 passed, 26 total` | Cálculo decimal, validación de respuestas de las dependencias, tiempo límite, IDOR, roles, separación de funciones, bloqueo por fuerza bruta, redacción de secretos. |
+| e2e | `Tests: 68 passed, 68 total` | Creación válida, rechazos por autorización y por datos inválidos, aprobación con separación de funciones, restricciones aplicadas en la base, reversión de transacción, mínimo privilegio, límites de recursos. |
 
 Con Node 22 en su máquina también puede ejecutar `npm ci && npm test` para las unitarias.
 
@@ -139,6 +139,7 @@ G=http://localhost:8080/api
 | `ana@secureshop.test` | `Cliente#2026Demo` | CLIENTE | `a0000000-0000-4000-8000-000000000003` |
 | `luis@secureshop.test` | `Cliente#2026Demo` | CLIENTE | `a0000000-0000-4000-8000-000000000004` |
 | `inactivo@secureshop.test` | `Cliente#2026Demo` | CLIENTE **desactivado** | `a0000000-0000-4000-8000-000000000005` |
+| `dual@secureshop.test` | `Cliente#2026Demo` | CLIENTE **y** OPERADOR (prueba de separación de funciones) | `a0000000-0000-4000-8000-000000000006` |
 
 | Producto (id `b0000000-0000-4000-8000-00000000000N`) | SKU | Precio | Activo |
 | --- | --- | --- | --- |
@@ -211,7 +212,29 @@ curl -s $G/orders/c0000000-0000-4000-8000-000000000002 -H "Authorization: Bearer
 
 La orden ajena devuelve `{"statusCode":404,"message":"Orden no encontrada","requestId":"…"}`: no se confirma que exista y el intento queda auditado.
 
-### 6.5 Solicitudes rechazadas
+### 6.5 Aprobar o rechazar una orden (`PATCH /orders/:id/approve` y `/reject`, rol OPERADOR)
+
+Toda orden nace `PENDIENTE`. Un OPERADOR la aprueba o la rechaza una sola vez. **Separación de funciones:** nadie revisa su propia orden, aunque tenga los roles CLIENTE y OPERADOR a la vez.
+
+```bash
+DUAL=$(curl -s -X POST $G/auth/login -H 'content-type: application/json' \
+  -d '{"email":"dual@secureshop.test","password":"Cliente#2026Demo"}' | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')
+# El usuario dual compra como CLIENTE…
+OID=$(curl -s -X POST $G/orders -H 'content-type: application/json' -H "Authorization: Bearer $DUAL" \
+  -d '{"items":[{"productId":"b0000000-0000-4000-8000-000000000003","quantity":1}]}' | sed -E 's/^\{"id":"([^"]+)".*/\1/')
+curl -s -X PATCH $G/orders/$OID/approve -H "Authorization: Bearer $DUAL"   # 403: es su propia orden
+curl -s -X PATCH $G/orders/$OID/approve -H "Authorization: Bearer $OPE"    # 200: lo aprueba otro operador
+curl -s -X PATCH $G/orders/$OID/reject  -H "Authorization: Bearer $OPE"    # 409: ya fue revisada
+```
+
+```
+403 {"statusCode":403,"message":"Separación de funciones: no puede aprobar ni rechazar su propia orden","requestId":"…"}
+200 {"id":"…","customerId":"a0000000-0000-4000-8000-000000000006","total":"45.50","status":"APROBADA",
+     "reviewedBy":"a0000000-0000-4000-8000-000000000002","reviewedAt":"…","createdAt":"…","items":[…]}
+409 {"statusCode":409,"message":"La orden ya fue revisada","requestId":"…"}
+```
+
+### 6.6 Solicitudes rechazadas
 
 | Caso | Comando (resumido) | Respuesta esperada |
 | --- | --- | --- |
@@ -230,6 +253,8 @@ La orden ajena devuelve `{"statusCode":404,"message":"Orden no encontrada","requ
 | Crear orden | `POST /api/orders` | CLIENTE | La orden siempre queda a nombre del `sub` del JWT verificado. |
 | Listar órdenes | `GET /api/orders?page&limit` | CLIENTE, OPERADOR | CLIENTE: solo las suyas. OPERADOR: todas (solo lectura). |
 | Consultar orden | `GET /api/orders/:id` | CLIENTE, OPERADOR | CLIENTE: solo si es suya (si no, `404`). OPERADOR: cualquiera. |
+| Aprobar orden | `PATCH /api/orders/:id/approve` | OPERADOR | Solo órdenes `PENDIENTE` de **otro** cliente (separación de funciones). |
+| Rechazar orden | `PATCH /api/orders/:id/reject` | OPERADOR | Igual que aprobar. La revisión es definitiva. |
 
 En **cada** solicitud protegida, Órdenes verifica el JWT y consulta al MS Usuarios si el solicitante sigue activo y qué roles tiene **hoy** (Zero Trust).
 
@@ -239,6 +264,8 @@ En **cada** solicitud protegida, Órdenes verifica el JWT y consulta al MS Usuar
 | Sin token, token inválido o expirado | `401` | Sin cambios |
 | Rol no autorizado, o usuario desactivado o inexistente en el MS Usuarios | `403` | Sin cambios |
 | Orden ajena (CLIENTE) | `404` | Solo se agrega una fila `ORDER_ACCESS_DENIED` a la auditoría |
+| Un usuario intenta aprobar o rechazar su propia orden | `403` | Solo se agrega una fila `REVIEW_SOD_DENIED` a la auditoría |
+| La orden ya fue aprobada o rechazada | `409` | Sin cambios |
 | Producto inexistente o inactivo en el MS Productos | `422` | Solo se agrega una fila `ORDER_REJECTED` a la auditoría |
 | Usuarios o Productos responden con datos con forma inválida | `502` | Sin cambios |
 | Usuarios o Productos caídos o lentos (más de 3 s) | `503` | Sin cambios (falla cerrado) |
@@ -253,21 +280,24 @@ El **precio unitario** se copia en `order_items.unit_price` al crear la orden. S
 | Rol | Órdenes | Productos | Usuarios |
 | --- | --- | --- | --- |
 | CLIENTE | Crear las propias; ver solo las propias | Ver el catálogo | Ver su perfil (`/users/me`) |
-| OPERADOR | Ver todas (solo lectura) | Ver el catálogo | Ver su perfil |
+| OPERADOR | Ver todas; aprobar o rechazar las de **otros** clientes | Ver el catálogo | Ver su perfil |
 | ADMIN | **Sin acceso** | Crear y actualizar | Listar y consultar usuarios |
+
+Un usuario puede tener varios roles (`user_roles`). Si tiene CLIENTE y OPERADOR, suma los permisos de ambos **excepto** revisar sus propias órdenes: es la amenaza [E5](docs/STRIDE.md#7-matriz-stride) (elevación de privilegios por combinación de roles, CWE-284).
 
 ## 9. Integridad en la base de datos (`db/orders/init/01-schema.sql`)
 
 | Restricción | Dónde |
 | --- | --- |
-| Claves primarias | `orders.id`, `order_items.id`, `audit_logs.id` |
-| Clave foránea orden → ítems | `order_items.order_id REFERENCES orders(id)` |
+| Claves primarias | `orders.id`, `order_items.id`, `order_reviews.order_id` (una revisión por orden), `audit_logs.id` |
+| Claves foráneas | `order_items.order_id` y `order_reviews.order_id REFERENCES orders(id)` |
 | `NOT NULL` | Todos los campos de negocio |
-| `CHECK` | `total > 0`, `quantity BETWEEN 1 AND 100`, `unit_price > 0 AND unit_price <= 100000`, `subtotal = unit_price * quantity`, formato del SKU, acción de auditoría en lista cerrada |
+| `CHECK` | `total > 0`, `quantity BETWEEN 1 AND 100`, `unit_price > 0 AND unit_price <= 100000`, `subtotal = unit_price * quantity`, formato del SKU, decisión `APROBADA` o `RECHAZADA`, acción de auditoría en lista cerrada |
 | `UNIQUE` | `(order_id, product_id)`: un producto aparece una sola vez por orden |
 | Trigger diferido (al hacer COMMIT) | La orden tiene al menos 1 ítem y `total = Σ subtotal` |
+| Trigger de separación de funciones | `order_reviews.reviewed_by` nunca es el `customer_id` de la orden |
 | Transacción | Orden, ítems y auditoría en una sola transacción (`apps/orders/src/order-persistence.ts`) |
-| Permisos | `orders_app`: solo `SELECT, INSERT`. Sin `UPDATE`, `DELETE`, `TRUNCATE` ni DDL |
+| Permisos | `orders_app`: solo `SELECT, INSERT` (también en `order_reviews`). Sin `UPDATE`, `DELETE`, `TRUNCATE` ni DDL: una aprobación no se edita ni se borra |
 
 ## 10. Principios de seguridad
 
@@ -296,3 +326,4 @@ docker compose up -d --build orders                   # reconstruir solo Órdene
 | El login responde `401 Credenciales inválidas` con las credenciales de la tabla | No se ejecutaron los seeds | Paso 4 |
 | `429 Demasiadas solicitudes` | Límite de frecuencia del gateway | Espere 1 minuto |
 | `./scripts/seed.sh: Permission denied` | El archivo perdió el permiso de ejecución | `sh scripts/seed.sh` |
+| `relation "order_reviews" does not exist` o `500` al aprobar | El volumen de `orders_db` se creó con una versión anterior del esquema (los scripts de `init/` solo corren con la base vacía) | `docker compose down -v` y repita desde el paso 3 |

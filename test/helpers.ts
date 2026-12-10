@@ -13,6 +13,7 @@ export const SEED = {
     ana: { id: 'a0000000-0000-4000-8000-000000000003', email: 'ana@secureshop.test', password: 'Cliente#2026Demo' },
     luis: { id: 'a0000000-0000-4000-8000-000000000004', email: 'luis@secureshop.test', password: 'Cliente#2026Demo' },
     inactivo: { id: 'a0000000-0000-4000-8000-000000000005', email: 'inactivo@secureshop.test', password: 'Cliente#2026Demo' },
+    dual: { id: 'a0000000-0000-4000-8000-000000000006', email: 'dual@secureshop.test', password: 'Cliente#2026Demo' }, // CLIENTE + OPERADOR
   },
   products: {
     laptop: { id: 'b0000000-0000-4000-8000-000000000001', price: '899.99' },
@@ -74,10 +75,11 @@ export async function ordersDb(): Promise<Client> {
   return c;
 }
 
-export interface DbState { orders: number; items: number; audit: number }
+export interface DbState { orders: number; items: number; audit: number; reviews: number }
 export async function dbState(db: Client): Promise<DbState> {
   const r = await db.query(`SELECT (SELECT count(*) FROM orders)::int AS orders,
                                    (SELECT count(*) FROM order_items)::int AS items,
-                                   (SELECT count(*) FROM audit_logs WHERE action = 'ORDER_CREATED')::int AS audit`);
+                                   (SELECT count(*) FROM audit_logs WHERE action = 'ORDER_CREATED')::int AS audit,
+                                   (SELECT count(*) FROM order_reviews)::int AS reviews`);
   return r.rows[0];
 }
